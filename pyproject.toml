@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "universal-boot-tools"
+dynamic = ["version"]
+description = "Offline image and multi-component release signing for Universal Boot"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {file = "LICENSE"}
+authors = [{name = "X-Gen-Lab"}]
+
+[project.optional-dependencies]
+crypto = ["cryptography>=42"]
+
+[project.urls]
+Repository = "https://github.com/X-Gen-Lab/universal-boot-tools"
+Issues = "https://github.com/X-Gen-Lab/universal-boot-tools/issues"
+
+[project.scripts]
+uff-image = "uff_image:main"
+uff-release = "uff_release:main"
+
+[tool.setuptools]
+py-modules = ["uff_image", "uff_release", "uff_codec"]
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}
+
+[tool.setuptools.data-files]
+"share/universal-boot-tools" = ["VERSION"]
