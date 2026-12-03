@@ -165,7 +165,7 @@ def _uint(value: int, bits: int) -> int:
 def _make_envelope(private: Path, size: int, digest: bytes, *, vendor: int, product: int,
                component: int, key_id: int, version: str, counter: int,
                link_address: int, envelope_size: int = 512, hw_min: int = 0,
-               hw_max: int = U32_MAX, min_boot: str = "0.0.0", kind: int = 1) -> bytes:
+               hw_max: int = U32_MAX, min_boot: str = "0.0.0", kind: int = 1, signer=None) -> bytes:
     """Sign the exact length and digest of a nonempty payload."""
     parse_semver(version)
     parse_semver(min_boot)
@@ -181,7 +181,10 @@ def _make_envelope(private: Path, size: int, digest: bytes, *, vendor: int, prod
     header = HEADER.pack(b"UFI1", 1, HEADER.size, *(_uint(x, 32) for x in fields),
                          _uint(link_address, 64), digest, kind, 0, 0)
     signed = (header + meta).ljust(envelope_size - SIGNATURE_SIZE, b"\0")
-    return signed + sign_bytes(private, signed)
+    signature = signer.sign(signed) if signer is not None else sign_bytes(private, signed)
+    if not isinstance(signature, bytes) or len(signature) != SIGNATURE_SIZE:
+        raise ValueError("invalid ES256 provider signature")
+    return signed + signature
 
 
 def pack_image(private: Path, payload: bytes, **options) -> bytes:
@@ -268,10 +271,12 @@ def _address(text: str) -> int:
 
 def pack_file(private: Path, source: Path, output: Path, **options) -> None:
     """Hash while copying; publish a complete signed file with one rename."""
-    private, source, output = Path(private), Path(source), Path(output)
+    source, output = Path(source), Path(output)
+    protected = (source, Path(private)) if private is not None else (source,)
     if any(output.resolve() == path.resolve() or
-           (output.exists() and os.path.samefile(output, path)) for path in (private, source)):
+           (output.exists() and os.path.samefile(output, path)) for path in protected):
         raise ValueError("output must differ from the payload and signing key")
+    maximum_payload = options.pop("maximum_payload", U32_MAX)
     extent = options.get("envelope_size", 512)
     if type(extent) is not int or not HEADER.size + SIGNATURE_SIZE <= extent <= MAX_ENVELOPE:
         raise ValueError("invalid UFI1 envelope size")
@@ -285,7 +290,7 @@ def pack_file(private: Path, source: Path, output: Path, **options) -> None:
             size = 0
             while block := payload.read(FILE_CHUNK):
                 size += len(block)
-                if size > U32_MAX:
+                if size > min(U32_MAX, maximum_payload):
                     raise ValueError("payload exceeds UFI1 wire limit")
                 hasher.update(block)
                 stream.write(block)

@@ -1,0 +1,22 @@
+schema = 1
+board = "stm32f407g-disc1"
+device = "stm32f407vgt6"
+vendor_id = 0x554646
+product_id = 0xf408
+component_id = 1
+hardware_revision = 1
+strategy = "direct"
+max_attempts = 3
+envelope_size = 512
+
+[partitions]
+boot = [0, 0x8000]
+root_floor = [0x10000, 0x10000]
+root_state0 = [0x8000, 0x4000]
+root_state1 = [0xc000, 0x4000]
+stage1_staging = [0x20000, 0x40000]
+stage1a = [0x60000, 0x20000]
+stage1b = [0x80000, 0x20000]
+state0 = [0xa0000, 0x20000]
+state1 = [0xc0000, 0x20000]
+primary = [0xe0000, 0x20000]

@@ -19,7 +19,7 @@ jobs:
       - name: Exercise installed wheel outside the source tree
         run: |
           python -m venv "$RUNNER_TEMP/uff-image-venv"
-          "$RUNNER_TEMP/uff-image-venv/bin/python" -m pip install --no-index dist/*.whl
+          "$RUNNER_TEMP/uff-image-venv/bin/python" -m pip install dist/*.whl
           version=$(cat VERSION)
           cd "$RUNNER_TEMP"
           test "$("$RUNNER_TEMP/uff-image-venv/bin/uff-image" --version)" = "$version"

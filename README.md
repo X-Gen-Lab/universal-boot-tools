@@ -52,3 +52,9 @@ python3 benchmarks/release_memory.py --baseline-root ../universal-boot-tools-rc1
 ```
 
 版本源为 `VERSION`，采用 SemVer 2.0.0。Python wheel 依据 PEP 440 规范化先行版本。许可证为 MIT。[设备格式合同](https://github.com/X-Gen-Lab/universal-boot/blob/main/src/image/README.md)
+
+## Studio SDK
+
+公共接口位于 `uff_tools.api`。应用可使用 `ImageRequest`、`build_image`、`verify_image`、`build_release` 和 `verify_release`。命令 `uff-build` 与桌面向导共享镜像构建逻辑。板卡配置规则与器件数据取自 Core 提交 `464a48da2f87d83e1519ff2682e92b666013a90d`。
+
+GitHub Releases 随版本提供 wheel、SHA256SUMS 和 provenance.json。构建使用标签对应提交的 SOURCE_DATE_EPOCH 和 pyproject.toml 锁定的构建后端，流水线比较两次独立源码导出的 wheel。

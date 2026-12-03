@@ -1,0 +1,10 @@
+family = "f4"
+cpu = "cortex-m4"
+flash_base = 0x08000000
+sram_base = 0x20000000
+sram_size = 0x20000
+program_unit = 1
+sector_runs = [[4, 0x4000], [1, 0x10000], [7, 0x20000]]
+vector_alignment = 0x200
+irq_banks = 3
+hsi_hz = 16000000

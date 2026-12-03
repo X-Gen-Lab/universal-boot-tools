@@ -159,6 +159,8 @@ def _atomic_output(path):
             os.fsync(output.fileno())
         os.replace(temporary, path)
         temporary = None  # The source name belongs to the directory again.
+        if os.name == "nt":
+            return  # File data was flushed before replace; directory fsync is POSIX-only.
         directory = os.open(path.parent, os.O_RDONLY)
         try:
             os.fsync(directory)

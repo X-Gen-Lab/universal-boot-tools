@@ -1,0 +1,16 @@
+schema = 1
+board = "nucleo-f103rb"
+device = "stm32f103rbt6"
+vendor_id = 0x554646
+product_id = 0xf103
+component_id = 1
+hardware_revision = 1
+strategy = "direct"
+max_attempts = 3
+envelope_size = 512
+
+[partitions]
+boot = [0, 0x10000]
+state0 = [0x10000, 0x400]
+state1 = [0x10400, 0x400]
+primary = [0x10800, 0xf800]

@@ -1,0 +1,18 @@
+schema = 1
+board = "stm32f407g-disc1"
+device = "stm32f407vgt6"
+vendor_id = 0x554646
+product_id = 0xf407
+component_id = 1
+hardware_revision = 1
+strategy = "swap"
+max_attempts = 3
+envelope_size = 512
+
+[partitions]
+boot = [0, 0x20000]
+state0 = [0x20000, 0x20000]
+state1 = [0x40000, 0x20000]
+primary = [0x60000, 0x40000]
+secondary = [0xa0000, 0x40000]
+scratch = [0xe0000, 0x20000]
