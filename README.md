@@ -35,11 +35,20 @@ uff-image inspect --input app.ufi
 
 `uff-release build` 接受组件清单、部署规则、发布密钥编号和输出文件。签名覆盖组件身份、版本依赖、制品摘要、编码描述和发布序列。`uff-release verify` 使用被授权的公钥和产品策略逐项复核，再向主机编排器提供可部署字节。压缩使用 zlib，差分需要指定且通过摘要验证的基线，AES-256-GCM 需要被授权的本地解密密钥。在线升级由独立仓负责。[协议与示例](https://github.com/X-Gen-Lab/universal-boot/blob/main/docs/reference/release.md) · [在线主机](https://github.com/X-Gen-Lab/universal-boot-host)
 
+普通成员以 64 KiB 分块直接写入输出目录内的私有暂存文件。构建器在读取时验证 UFI1、计算签名清单所需的摘要，再以原子替换提交完整 UFR1。输出目录应预留暂存成员和新包两份空间。启用变换时按单个组件处理，单镜像上限为 32 MiB，所有解码后组件合计上限为 128 MiB。主机编排所用的 `verify()` 仍返回完整的已认证组件集合。
+
 ## 开发
 
 ```sh
 python -m unittest discover -s tests -v
 python -m pip wheel --no-deps . -w dist
+```
+
+在 Linux 上用相同签名输入与 RC1 比较构建峰值 RSS。两个目录均应包含工具源码或已安装的 Python 模块。每个版本分别在独立进程打包 2 个、8 个 4 MiB 普通成员。脚本使用另一版验证器逐项核对镜像摘要，输出 JSON。候选版在两种负载间允许 8 MiB 的峰值波动。
+
+```sh
+python3 benchmarks/release_memory.py --baseline-root ../universal-boot-tools-rc1 \
+    --candidate-root . --output release-memory.json
 ```
 
 版本源为 `VERSION`，采用 SemVer 2.0.0。Python wheel 依据 PEP 440 规范化先行版本。许可证为 MIT。[设备格式合同](https://github.com/X-Gen-Lab/universal-boot/blob/main/src/image/README.md)

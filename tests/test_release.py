@@ -152,3 +152,96 @@ class AuthenticatedReleaseTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(ReleaseError):
                 build(self.spec_path, self.site, 9, self.root / "site.pem", path)
             self.assertEqual(path.read_bytes(), before)
+
+    def test_plain_members_use_bounded_reads_and_support_explicit_none(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from uff_image import FILE_CHUNK, pack_image
+        from uff_release import build, canonical, decode_json, verify
+
+        source = self.root / "power.ufi"
+        raw = pack_image(self.root / "image.pem", b"payload" * 40001, vendor=1, product=4,
+                         component=2, key_id=7, version="1.2.4", counter=10,
+                         link_address=0xffffffffffffffff)
+        source.write_bytes(raw)
+        spec = decode_json(self.spec_path.read_bytes())
+        spec["components"][1]["encoding"] = {"compression": "none"}
+        self.spec_path.write_bytes(canonical(spec))
+        original_open = Path.open
+        requests = []
+
+        @contextmanager
+        def guarded(source_stream):
+            with source_stream:
+                class Reader:
+                    def read(self, count=-1):
+                        requests.append(count)
+                        if not 0 <= count <= FILE_CHUNK:
+                            raise AssertionError(f"unbounded image read of {count} bytes")
+                        return source_stream.read(count)
+                yield Reader()
+
+        def open_file(path, *args, **kwargs):
+            opened = original_open(path, *args, **kwargs)
+            return guarded(opened) if path == source and args == ("rb",) else opened
+
+        with patch.object(Path, "open", open_file):
+            build(self.spec_path, self.site, 9, self.root / "site.pem", self.package)
+        self.assertGreater(len(requests), 2)
+        self.assertEqual(raw, verify(self.package, self.site).images["power"])
+
+    def test_late_failure_preserves_existing_package_and_cleans_temporaries(self):
+        from unittest.mock import patch
+        from uff_release import build, canonical, decode_json
+
+        spec = decode_json(self.spec_path.read_bytes())
+        for item in spec["components"]:
+            del item["encoding"]
+        self.spec_path.write_bytes(canonical(spec))
+        original = self.package.read_bytes()
+        known = set(self.root.iterdir())
+        with patch("uff_release.os.replace", side_effect=OSError("simulated rename failure")):
+            with self.assertRaisesRegex(OSError, "rename failure"):
+                build(self.spec_path, self.site, 9, self.root / "site.pem", self.package)
+        with patch("uff_release.MAX_PAYLOAD", (self.root / "chassis.ufi").stat().st_size + 64):
+            with self.assertRaisesRegex(ValueError, "limit"):
+                build(self.spec_path, self.site, 9, self.root / "site.pem", self.package)
+        # The second member is damaged after an earlier valid member was staged.
+        source = self.root / "power.ufi"
+        damaged = bytearray(source.read_bytes())
+        damaged[-1] ^= 1
+        source.write_bytes(damaged)
+        with self.assertRaisesRegex(ReleaseError, "payload digest"):
+            build(self.spec_path, self.site, 9, self.root / "site.pem", self.package)
+        self.assertEqual(original, self.package.read_bytes())
+        self.assertEqual(known, set(self.root.iterdir()))
+
+    def test_committed_temp_name_can_be_reused_by_another_writer(self):
+        import os
+        import stat
+        from unittest.mock import patch
+        from uff_release import atomic_write
+
+        real_replace, real_sync = os.replace, os.fsync
+        foreign = []
+
+        def reuse_name(src, dst):
+            real_replace(src, dst)
+            path = Path(src)
+            path.write_bytes(b"unrelated new file")
+            foreign.append(path)
+
+        for fail_sync in (False, True):
+            def sync(fd):
+                if fail_sync and stat.S_ISDIR(os.fstat(fd).st_mode):
+                    raise OSError("directory sync failed")
+                real_sync(fd)
+
+            with self.subTest(fail_sync=fail_sync), patch("os.replace", reuse_name), patch("os.fsync", sync):
+                if fail_sync:
+                    with self.assertRaisesRegex(OSError, "directory sync"):
+                        atomic_write(self.package, b"committed")
+                else:
+                    atomic_write(self.package, b"committed")
+                self.assertEqual(self.package.read_bytes(), b"committed")
+                self.assertEqual(foreign[-1].read_bytes(), b"unrelated new file")

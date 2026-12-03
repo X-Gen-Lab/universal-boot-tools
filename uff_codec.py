@@ -78,11 +78,15 @@ def _aad(descriptor: dict) -> bytes:
                                ensure_ascii=True, allow_nan=False).encode("ascii")
 
 
+def encoding_descriptor(spec: dict, size: int, digest: str) -> dict:
+    """Bind the normalized encoding options to a measured UFI1 length and digest."""
+    return dict(_options(spec, encoded=False), version=1, decoded_size=size, decoded_sha256=digest)
+
+
 def encode(data: bytes, spec: dict, context: dict | None, expected_limit: int) -> tuple[bytes, dict]:
     """Transform one complete UFI1 using explicitly provided local keys and bases."""
     _size(len(data), expected_limit)
-    d = _options(spec, encoded=False)
-    d.update(version=1, decoded_size=len(data), decoded_sha256=hashlib.sha256(data).hexdigest())
+    d = encoding_descriptor(spec, len(data), hashlib.sha256(data).hexdigest())
     wire = data
     if d["delta"] == "xor-v1":
         base = _lookup(context, "bases", d["base_id"])

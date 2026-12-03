@@ -295,37 +295,54 @@ def pack_file(private: Path, source: Path, output: Path, **options) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(output)
-    finally:
+    except BaseException:
         temporary.unlink(missing_ok=True)
+        raise
+
+
+def inspect_stream(stream, public_for=None, *, limit=None, consume=None) -> dict:
+    """Read one exact UFI1. A key lookup authenticates its envelope and payload.
+
+    A consumer may stage bytes while reading. Publish them only after this
+    function returns, since a digest mismatch can occur on the final chunk.
+    """
+    header = stream.read(HEADER.size)
+    if len(header) != HEADER.size:
+        raise ValueError("truncated UFI1 header")
+    extent = struct.unpack_from("<I", header, 8)[0]
+    if not HEADER.size + SIGNATURE_SIZE <= extent <= MAX_ENVELOPE:
+        raise ValueError("invalid UFI1 envelope size")
+    envelope = header + stream.read(extent - HEADER.size)
+    info = _decode_envelope(envelope)
+    remaining = info["payload_size"]
+    if limit is not None and extent + remaining > limit:
+        raise ValueError("UFI1 image exceeds the configured size limit")
+    if public_for is not None:
+        _verify_envelope(envelope, info, public_for(info["key_id"]))
+    if consume is not None:
+        consume(envelope)
+    hasher = hashlib.sha256()
+    while remaining:
+        block = stream.read(min(remaining, FILE_CHUNK))
+        if not block:
+            raise ValueError("truncated UFI1 payload")
+        if public_for is not None:
+            hasher.update(block)
+        if consume is not None:
+            consume(block)
+        remaining -= len(block)
+    if stream.read(1):
+        raise ValueError("trailing UFI1 data")
+    if public_for is not None and hasher.hexdigest() != info["payload_digest"]:
+        raise ValueError("payload digest mismatch")
+    return info
 
 
 def inspect_file(path: Path, public: bytes | None = None) -> dict:
     """Stream one exact image and, if a key is supplied, authenticate it."""
+    lookup = None if public is None else lambda key_id: public
     with Path(path).open("rb") as stream:
-        header = stream.read(HEADER.size)
-        if len(header) != HEADER.size:
-            raise ValueError("truncated UFI1 header")
-        extent = struct.unpack_from("<I", header, 8)[0]
-        if not HEADER.size + SIGNATURE_SIZE <= extent <= MAX_ENVELOPE:
-            raise ValueError("invalid UFI1 envelope size")
-        envelope = header + stream.read(extent - HEADER.size)
-        info = _decode_envelope(envelope)
-        if public is not None:
-            _verify_envelope(envelope, info, public)
-        remaining = info["payload_size"]
-        hasher = hashlib.sha256()
-        while remaining:
-            block = stream.read(min(remaining, FILE_CHUNK))
-            if not block:
-                raise ValueError("truncated UFI1 payload")
-            if public is not None:
-                hasher.update(block)
-            remaining -= len(block)
-        if stream.read(1):
-            raise ValueError("trailing UFI1 data")
-        if public is not None and hasher.hexdigest() != info["payload_digest"]:
-            raise ValueError("payload digest mismatch")
-    return info
+        return inspect_stream(stream, lookup)
 
 
 def tool_version() -> str:

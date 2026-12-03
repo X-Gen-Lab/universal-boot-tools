@@ -2,20 +2,22 @@
 """Build and verify signed multi-component UFR1 release packages."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
+import io
 import json
 import operator
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 import tempfile
 from dataclasses import dataclass
 
-from uff_codec import decode, encode
-from uff_image import (inspect_image, parse_semver, sign_bytes, tool_version,
-                       verify_bytes, verify_image)
+from uff_codec import DEFAULTS, decode, encode, encoding_descriptor
+from uff_image import FILE_CHUNK, inspect_stream, parse_semver, sign_bytes, tool_version, verify_bytes
 
 MAGIC = b"UFR1"
 PREFIX = struct.Struct("<4sII")
@@ -144,17 +146,19 @@ def limited_read(path, limit):
     return data
 
 
-def atomic_write(path, data):
-    """Commit one host record on a local filesystem supporting rename and fsync."""
+@contextmanager
+def _atomic_output(path):
+    """Publish the staged contents on successful exit and sync the directory."""
     path = Path(path)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
             temporary = Path(output.name)
-            output.write(data)
+            yield output
             output.flush()
             os.fsync(output.fileno())
         os.replace(temporary, path)
+        temporary = None  # The source name belongs to the directory again.
         directory = os.open(path.parent, os.O_RDONLY)
         try:
             os.fsync(directory)
@@ -163,6 +167,12 @@ def atomic_write(path, data):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def atomic_write(path, data):
+    """Commit one host record on a local filesystem supporting rename and fsync."""
+    with _atomic_output(path) as output:
+        output.write(data)
 
 
 @dataclass(frozen=True)
@@ -219,19 +229,22 @@ class Deployment:
 
 
 
-def target_image(deployment, name, data):
+def _read_target_image(deployment, name, stream, *, limit=None, consume=None):
     target = deployment.targets.get(name)
     if target is None:
         raise ReleaseError(f"unprovisioned target {name}")
     try:
-        fields = inspect_image(data)
-        public = deployment.key(target["keys"], fields["key_id"])
-        fields = verify_image(data, public)
+        fields = inspect_stream(stream, lambda key_id: deployment.key(target["keys"], key_id),
+                                limit=limit, consume=consume)
     except ValueError as error:
         raise ReleaseError(f"{name}: {error}") from error
     if fields["kind"] != 1 or any(fields[key] != target[key] for key in IDENTITY):
         raise ReleaseError(f"wrong image kind or device identity for {name}")
     return fields
+
+
+def target_image(deployment, name, data):
+    return _read_target_image(deployment, name, io.BytesIO(data))
 
 
 def validate_manifest(manifest, deployment):
@@ -282,6 +295,36 @@ class Bundle:
     order: list
 
 
+def _stage_member(image_path, item, deployment, spool, limit):
+    name = checked_name(item["name"])
+    options = item.get("encoding", {})
+    context = deployment.codec_context(options)
+    # Codecs accept a complete member. Plain UFI1 goes directly to the private spool.
+    transformed = any(options.get(key, default) != default for key, default in DEFAULTS.items())
+    sink = io.BytesIO() if transformed else spool
+    image_hash = hashlib.sha256()
+
+    def stage(block):
+        sink.write(block)
+        image_hash.update(block)
+
+    with image_path.open("rb") as source:
+        fields = _read_target_image(deployment, name, source, limit=limit, consume=stage)
+    size = fields["envelope_size"] + fields["payload_size"]
+    digest = image_hash.hexdigest()
+    if transformed:
+        wire, encoding = encode(sink.getvalue(), options, context, MAX_IMAGE)
+        spool.write(wire)
+        wire_size, wire_digest = len(wire), hashlib.sha256(wire).hexdigest()
+    else:
+        encoding = encoding_descriptor(options, size, digest)
+        wire_size, wire_digest = size, digest
+    row = {field: fields[field] for field in IMAGE_FIELDS}
+    row.update(name=name, requires=item["requires"], size=size, sha256=digest, encoding=encoding,
+               wire_size=wire_size, wire_sha256=wire_digest)
+    return row
+
+
 def build(spec_path, deployment, key_id, private_key, output):
     spec_path = Path(spec_path)
     spec = object_fields(decode_json(limited_read(spec_path, MAX_MANIFEST)),
@@ -301,40 +344,36 @@ def build(spec_path, deployment, key_id, private_key, output):
         for table in deployment.codecs.values():
             if isinstance(table, dict):
                 inputs.extend(deployment.root / value for value in table.values() if isinstance(value, str))
-    rows, blobs, total = [], [], 0
-    for item in components:
-        object_fields(item, {"name", "image", "requires"}, {"encoding"})
-        name = checked_name(item["name"])
-        if not isinstance(item["image"], str):
-            raise ReleaseError("local image path must be a string")
-        image_path = spec_path.parent / item["image"]
-        inputs.append(image_path)
-        data = limited_read(image_path, min(MAX_IMAGE, MAX_PAYLOAD - total))
-        fields = target_image(deployment, name, data)
-        row = {field: fields[field] for field in IMAGE_FIELDS}
-        options = item.get("encoding", {})
-        wire, encoding = encode(data, options, deployment.codec_context(options), MAX_IMAGE)
-        row.update(name=name, size=len(data), requires=item["requires"], encoding=encoding,
-                   sha256=hashlib.sha256(data).hexdigest(), wire_size=len(wire),
-                   wire_sha256=hashlib.sha256(wire).hexdigest())
-        rows.append(row)
-        blobs.append(wire)
-        total += len(data)
-    manifest = dict(spec, components=rows)
-    validate_manifest(manifest, deployment)
-    encoded = canonical(manifest)
-    if len(encoded) > MAX_MANIFEST:
-        raise ReleaseError("encoded manifest exceeds limit")
-    prefix = PREFIX.pack(MAGIC, key_id, len(encoded))
-    signature = sign_bytes(Path(private_key), DOMAIN + prefix + encoded)
-    if not verify_bytes(public, DOMAIN + prefix + encoded, signature):
-        raise ReleaseError("private signing key does not match the authorized release key")
+    rows, total = [], 0
     output = Path(output)
-    if any(output.resolve() == source.resolve() or
-           (output.exists() and source.exists() and os.path.samefile(output, source))
-           for source in inputs):
-        raise ReleaseError("release output overlaps a signing, policy, baseline or image input")
-    atomic_write(output, b"".join((prefix, encoded, signature, *blobs)))
+    with tempfile.TemporaryFile(dir=output.parent) as spool:
+        for item in components:
+            object_fields(item, {"name", "image", "requires"}, {"encoding"})
+            if not isinstance(item["image"], str):
+                raise ReleaseError("local image path must be a string")
+            image_path = spec_path.parent / item["image"]
+            inputs.append(image_path)
+            row = _stage_member(image_path, item, deployment, spool, min(MAX_IMAGE, MAX_PAYLOAD - total))
+            rows.append(row)
+            total += row["size"]
+        manifest = dict(spec, components=rows)
+        validate_manifest(manifest, deployment)
+        encoded = canonical(manifest)
+        if len(encoded) > MAX_MANIFEST:
+            raise ReleaseError("encoded manifest exceeds limit")
+        prefix = PREFIX.pack(MAGIC, key_id, len(encoded))
+        signed = DOMAIN + prefix + encoded
+        signature = sign_bytes(Path(private_key), signed)
+        if not verify_bytes(public, signed, signature):
+            raise ReleaseError("private signing key does not match the authorized release key")
+        if any(output.resolve() == source.resolve() or
+               (output.exists() and source.exists() and os.path.samefile(output, source))
+               for source in inputs):
+            raise ReleaseError("release output overlaps a signing, policy, baseline or image input")
+        spool.seek(0)
+        with _atomic_output(output) as package:
+            package.write(prefix + encoded + signature)
+            shutil.copyfileobj(spool, package, FILE_CHUNK)
 
 
 def read_exact(stream, size):

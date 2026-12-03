@@ -73,6 +73,25 @@ class HostImage(unittest.TestCase):
         with self.assertRaises(ValueError):
             image.inspect_file(output)
 
+    def test_pack_releases_temporary_name_on_commit(self):
+        from unittest.mock import patch
+        source, output = self.root / "payload.bin", self.root / "image.ufi"
+        source.write_bytes(b"application")
+        real_replace = os.replace
+        foreign = []
+
+        def reuse_name(src, dst):
+            real_replace(src, dst)
+            path = Path(src)
+            path.write_bytes(b"another writer")
+            foreign.append(path)
+
+        with patch("os.replace", reuse_name):
+            image.pack_file(self.private, source, output, vendor=1, product=2, component=1,
+                            key_id=4, version="1.0.0", counter=1, link_address=0x08010200)
+        self.assertEqual(foreign[0].read_bytes(), b"another writer")
+        self.assertEqual(image.inspect_file(output, self.public)["version"], "1.0.0")
+
     def test_keygen_exclusive_and_correct_curve(self):
         original = self.private.read_bytes()
         with self.assertRaises((FileExistsError, ValueError)):
