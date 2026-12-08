@@ -1,7 +1,11 @@
 """Structured public API shared by interactive and automated callers."""
 
 from dataclasses import asdict, dataclass
+from hashlib import sha256, file_digest
+import json
 from pathlib import Path
+import tempfile
+import shutil
 import os
 
 import uff_image as image
@@ -37,6 +41,30 @@ def build_image(source, output, signing_key, request: ImageRequest, *, capacity=
     with payload(source, request.link_address, capacity) as binary:
         image.pack_file(Path(signing_key), binary, output, maximum_payload=capacity, **asdict(request))
     return inspect_image(output)
+
+
+def build_traced_image(source, output, signing_key, request, *, capacity):
+    """Publish a UFI and return the exact input, parameters, signer ID and output digests."""
+    source, output, key = Path(source), Path(output), Path(signing_key)
+    for protected in (source, key):
+        if output.resolve() == protected.resolve() or (output.exists() and output.samefile(protected)):
+            raise ValueError("OUTPUT_OVERLAP")
+    parameters = {"image": asdict(request), "capacity": capacity}
+    encoded = json.dumps(parameters, sort_keys=True, separators=(",", ":")).encode()
+    with tempfile.TemporaryDirectory(dir=output.parent) as folder:
+        private = Path(folder)
+        snapshot = private / ("input" + source.suffix)
+        shutil.copyfile(source, snapshot)
+        result = private / "signed.ufi"
+        manifest = build_image(snapshot, result, key, request, capacity=capacity)
+        with snapshot.open("rb") as raw, result.open("rb") as signed:
+            receipt = dict(schema=1, source_digest=file_digest(raw, "sha256").hexdigest(),
+                           artifact_digest=file_digest(signed, "sha256").hexdigest(),
+                           manifest_digest=manifest["manifest_digest"], tools_version=image.tool_version(),
+                           signing_key_id=request.key_id, parameters=parameters,
+                           parameters_digest=sha256(encoded).hexdigest())
+        os.replace(result, output)
+    return receipt
 
 
 def inspect_image(path):
