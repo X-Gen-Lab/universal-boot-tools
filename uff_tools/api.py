@@ -34,10 +34,23 @@ class ImageRequest:
     kind: int = 1
 
 
+def validate_signing_input(source, signing_key):
+    """Reject a local signing credential used as firmware, including copies."""
+    source, key = Path(source), Path(signing_key)
+    if source.stat().st_size == key.stat().st_size:
+        with source.open("rb") as firmware, key.open("rb") as credential:
+            if file_digest(firmware, "sha256").digest() == file_digest(credential, "sha256").digest():
+                raise ValueError("PRIVATE_INPUT")
+
+
 def build_image(source, output, signing_key, request: ImageRequest, *, capacity=64 << 20):
     source, output = Path(source), Path(output)
     if output.resolve() == source.resolve() or (output.exists() and os.path.samefile(source, output)):
         raise ValueError("OUTPUT_OVERLAP")
+    key = Path(signing_key)
+    if output.resolve() == key.resolve() or (output.exists() and output.samefile(key)):
+        raise ValueError("OUTPUT_OVERLAP")
+    validate_signing_input(source, key)
     with payload(source, request.link_address, capacity) as binary:
         image.pack_file(Path(signing_key), binary, output, maximum_payload=capacity, **asdict(request))
     return inspect_image(output)

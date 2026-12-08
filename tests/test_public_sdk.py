@@ -38,6 +38,23 @@ class PublicSdkTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "OUTPUT_OVERLAP"):
                 build_traced_image(source, key, key, request, capacity=128)
 
+    def test_signed_input_cannot_be_a_key_alias_or_copy(self):
+        from uff_tools.api import build_traced_image
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            key, source, copy = root / "key.pem", root / "alias.bin", root / "copy.bin"
+            generate_development_key(key, root / "public.sec1")
+            source.hardlink_to(key)
+            copy.write_bytes(key.read_bytes())
+            out = root / "result.ufi"
+            out.write_bytes(b"previous")
+            request = ImageRequest(1, 1, 1, 1, "1.0.0", 1, (1 << 64) - 1)
+            for build in (build_image, build_traced_image):
+                for candidate in (key, source, copy):
+                    with self.assertRaisesRegex(ValueError, "PRIVATE_INPUT"):
+                        build(candidate, out, key, request, capacity=1024)
+                    self.assertEqual(out.read_bytes(), b"previous")
+
     def test_shipped_board_compiler_and_facts(self):
         profiles = reference_boards()
         self.assertGreaterEqual(len(profiles), 2)
