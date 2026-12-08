@@ -21,6 +21,23 @@ class PublicSdkTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ADDRESS_RANGE"):
                 build_image(source, image, private, request, capacity=4)
 
+    def test_traced_build_binds_exact_bytes_and_excludes_private_key(self):
+        from hashlib import sha256
+        from uff_tools.api import build_traced_image
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, out, key = root / "input.bin", root / "result.ufi", root / "private.pem"
+            generate_development_key(key, root / "public.sec1")
+            source.write_bytes(b"test firmware")
+            request = ImageRequest(1, 1, 1, 7, "1.0.0", 2, (1 << 64) - 1)
+            record = build_traced_image(source, out, key, request, capacity=128)
+            self.assertEqual(record["source_digest"], sha256(source.read_bytes()).hexdigest())
+            self.assertEqual(record["artifact_digest"], sha256(out.read_bytes()).hexdigest())
+            self.assertEqual(record["signing_key_id"], 7)
+            self.assertNotIn(str(key), str(record))
+            with self.assertRaisesRegex(ValueError, "OUTPUT_OVERLAP"):
+                build_traced_image(source, key, key, request, capacity=128)
+
     def test_shipped_board_compiler_and_facts(self):
         profiles = reference_boards()
         self.assertGreaterEqual(len(profiles), 2)
